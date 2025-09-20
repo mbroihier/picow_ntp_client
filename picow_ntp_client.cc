@@ -13,7 +13,8 @@
 #include "lwip/pbuf.h"
 #include "lwip/udp.h"
 #include "udp_client_server.h"
-
+static time_t current_time = 0;
+static uint64_t current_time_base = 0;
 typedef struct NTP_T_ {
     ip_addr_t ntp_server_address;
     struct udp_pcb *ntp_pcb;
@@ -29,11 +30,19 @@ typedef struct NTP_T_ {
 #define NTP_RESEND_TIME (10 * 1000)
 
 // Called with results of operation
-static void ntp_result(NTP_T* state, int status, time_t *result) {
-    if (status == 0 && result) {
-      uint32_t t = *result;
-      struct tm *utc = gmtime(result);
-      printf("got ntp response: %02d/%02d/%04d %02d:%02d:%02d\n", utc->tm_mday, utc->tm_mon + 1, utc->tm_year + 1900,
+static void ntp_result(NTP_T* state, int status, time_t *xmit, time_t *recv, time_t *orig, time_t *ref) {
+    if (status == 0) {
+      struct tm *utc = gmtime(xmit);
+      printf("xmit: %02d/%02d/%04d %02d:%02d:%02d\n", utc->tm_mon + 1, utc->tm_mday, utc->tm_year + 1900,
+             utc->tm_hour, utc->tm_min, utc->tm_sec);
+      utc = gmtime(recv);
+      printf("recv: %02d/%02d/%04d %02d:%02d:%02d\n", utc->tm_mon + 1, utc->tm_mday, utc->tm_year + 1900,
+             utc->tm_hour, utc->tm_min, utc->tm_sec);
+      utc = gmtime(orig);
+      printf("orig: %02d/%02d/%04d %02d:%02d:%02d\n", utc->tm_mon + 1, utc->tm_mday, utc->tm_year + 1900,
+             utc->tm_hour, utc->tm_min, utc->tm_sec);
+      utc = gmtime(ref);
+      printf("ref : %02d/%02d/%04d %02d:%02d:%02d\n", utc->tm_mon + 1, utc->tm_mday, utc->tm_year + 1900,
              utc->tm_hour, utc->tm_min, utc->tm_sec);
     }
 
@@ -57,6 +66,17 @@ static void ntp_request(NTP_T *state) {
     uint8_t *req = (uint8_t *) p->payload;
     memset(req, 0, NTP_MSG_LEN);
     req[0] = 0x1b;
+    uint64_t delta_seconds = (make_timeout_time_ms(0) - current_time_base)/1000000;
+    time_t t = current_time + delta_seconds;
+    struct tm *utc = gmtime(&t);
+    printf("setting orig time to: %02d/%02d/%04d %02d:%02d:%02d\n", utc->tm_mon + 1, utc->tm_mday, utc->tm_year + 1900,
+           utc->tm_hour, utc->tm_min, utc->tm_sec);
+    printf("using current_time: %llu, delta_seconds: %llu\n", current_time, delta_seconds);
+    time_t ct = current_time + delta_seconds + NTP_DELTA;  // time relative to 1900
+    req[24] = (ct >> 24) & 0xff;
+    req[25] = (ct >> 16) & 0xff;
+    req[26] = (ct >> 8) & 0xff;
+    req[27] = ct & 0xff;
     udp_sendto(state->ntp_pcb, p, &state->ntp_server_address, NTP_PORT);
     pbuf_free(p);
     cyw43_arch_lwip_end();
@@ -66,7 +86,7 @@ static int64_t ntp_failed_handler(alarm_id_t id, void *user_data)
 {
     NTP_T* state = (NTP_T*)user_data;
     printf("ntp request failed\n");
-    ntp_result(state, -1, NULL);
+    //ntp_result(state, -1, NULL);
     return 0;
 }
 
@@ -82,14 +102,27 @@ static void ntp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_ad
         uint8_t seconds_buf[4] = {0};
         pbuf_copy_partial(p, seconds_buf, sizeof(seconds_buf), 40);
         uint32_t seconds_since_1900 = seconds_buf[0] << 24 | seconds_buf[1] << 16 | seconds_buf[2] << 8 | seconds_buf[3];
-        //uint32_t seconds_since_1900 = ntohl((uint32_t)seconds_buf);
         uint32_t seconds_since_1970 = seconds_since_1900 - NTP_DELTA;
-        time_t epoch = seconds_since_1970;
-        ntp_result(state, 0, &epoch);
+        time_t epoch_xmit = seconds_since_1970;
+        current_time = epoch_xmit;
+        current_time_base = make_timeout_time_ms(0);
+        pbuf_copy_partial(p, seconds_buf, sizeof(seconds_buf), 32);
+        seconds_since_1900 = seconds_buf[0] << 24 | seconds_buf[1] << 16 | seconds_buf[2] << 8 | seconds_buf[3];
+        seconds_since_1970 = seconds_since_1900 - NTP_DELTA;
+        time_t epoch_recv = seconds_since_1970;
+        pbuf_copy_partial(p, seconds_buf, sizeof(seconds_buf), 24);
+        seconds_since_1900 = seconds_buf[0] << 24 | seconds_buf[1] << 16 | seconds_buf[2] << 8 | seconds_buf[3];
+        seconds_since_1970 = seconds_since_1900 - NTP_DELTA;
+        time_t epoch_orig = seconds_since_1970;
+        pbuf_copy_partial(p, seconds_buf, sizeof(seconds_buf), 16);
+        seconds_since_1900 = seconds_buf[0] << 24 | seconds_buf[1] << 16 | seconds_buf[2] << 8 | seconds_buf[3];
+        seconds_since_1970 = seconds_since_1900 - NTP_DELTA;
+        time_t epoch_ref = seconds_since_1970;
+        ntp_result(state, 0, &epoch_xmit, &epoch_recv, &epoch_orig, &epoch_ref);
     } else {
       char *ip_str = ip4addr_ntoa(addr);
       printf("invalid ntp response from %s length %d, mode %d, stratum %d\n", ip_str, p->tot_len, mode, stratum);
-        ntp_result(state, -1, NULL);
+      //ntp_result(state, -1, NULL);
     }
     pbuf_free(p);
 }
@@ -153,12 +186,9 @@ int main() {
 
     cyw43_arch_enable_sta_mode();
 
-    if (cyw43_arch_wifi_connect_timeout_ms(WIFI_SSID, WIFI_PASSWORD, CYW43_AUTH_WPA2_AES_PSK, 10000)) {
+    while (cyw43_arch_wifi_connect_timeout_ms(WIFI_SSID, WIFI_PASSWORD, CYW43_AUTH_WPA2_AES_PSK, 10000)) {
       sleep_ms(5000);
       printf("failed to connect\n");
-      while(true) {
-	sleep_ms(1000);
-      }
     }
     printf("Connect to WIFI SSID: %s\n", WIFI_SSID);
     UDP_Client_Server client;
