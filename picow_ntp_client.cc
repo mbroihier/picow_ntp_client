@@ -73,10 +73,10 @@ static void ntp_request(NTP_T *state) {
            utc->tm_hour, utc->tm_min, utc->tm_sec);
     printf("using current_time: %llu, delta_seconds: %llu\n", current_time, delta_seconds);
     time_t ct = current_time + delta_seconds + NTP_DELTA;  // time relative to 1900
-    req[24] = (ct >> 24) & 0xff;
-    req[25] = (ct >> 16) & 0xff;
-    req[26] = (ct >> 8) & 0xff;
-    req[27] = ct & 0xff;
+    req[24] = req[40] = (ct >> 24) & 0xff;
+    req[25] = req[41] = (ct >> 16) & 0xff;
+    req[26] = req[42] = (ct >> 8) & 0xff;
+    req[27] = req[43] = ct & 0xff;
     udp_sendto(state->ntp_pcb, p, &state->ntp_server_address, NTP_PORT);
     pbuf_free(p);
     cyw43_arch_lwip_end();
